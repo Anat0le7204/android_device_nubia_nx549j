@@ -10,9 +10,13 @@ service vendor.gx_fpd /vendor/bin/gx_fpd
     writepid /dev/cpuset/system-background/tasks
 
 service vendor.goodix_script /vendor/bin/init.goodix.sh
-    class late_start
     user system
     oneshot
+    disabled
+
+# Run the stale-data cleanup synchronously before class core starts gx_fpd.
+on post-fs-data
+    exec_start vendor.goodix_script
 
 on property:goodix.fp.service.ready=1
    start vendor.fps_hal

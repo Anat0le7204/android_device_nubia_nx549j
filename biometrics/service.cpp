@@ -37,6 +37,10 @@ int main() {
 
     ALOGI("Start biometrics");
     android::sp<IBiometricsFingerprint> bio = BiometricsFingerprint::getInstance();
+    if (bio == nullptr) {
+        ALOGE("Can't create instance of BiometricsFingerprint, nullptr");
+        return 1;
+    }
 
     // the conventional HAL might start binder services
     android::ProcessState::initWithDriver("/dev/binder");
@@ -45,13 +49,10 @@ int main() {
     /* process Binder transaction as a single-threaded program. */
     configureRpcThreadpool(1, true /* callerWillJoin */);
 
-    if (bio != nullptr) {
-        android::status_t ret = bio->registerAsService();
-        if (ret != android::OK) {
-            ALOGE("Cannot register BiometricsFingerprint service: %d", ret);
-        }
-    } else {
-        ALOGE("Can't create instance of BiometricsFingerprint, nullptr");
+    android::status_t ret = bio->registerAsService();
+    if (ret != android::OK) {
+        ALOGE("Cannot register BiometricsFingerprint service: %d", ret);
+        return 1;
     }
 
     joinRpcThreadpool();

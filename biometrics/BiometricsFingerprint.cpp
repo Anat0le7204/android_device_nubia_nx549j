@@ -22,6 +22,7 @@
 #include "BiometricsFingerprint.h"
 
 #include <inttypes.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace android {
@@ -246,7 +247,12 @@ Return<RequestStatus> BiometricsFingerprint::authenticate(uint64_t operationId,
 
 IBiometricsFingerprint* BiometricsFingerprint::getInstance() {
     if (!sInstance) {
-      sInstance = new BiometricsFingerprint();
+        BiometricsFingerprint* instance = new BiometricsFingerprint();
+        if (instance->mDevice == nullptr) {
+            sInstance = nullptr;
+            delete instance;
+            return nullptr;
+        }
     }
     return sInstance;
 }
@@ -272,11 +278,39 @@ fingerprint_device_t* BiometricsFingerprint::openHal() {
         return nullptr;
     }
 
+    // vendor.gx_fpd may still be starting and registering its "goodix.fp"
+    // binder service when this HAL is launched by a persistent property
+    // trigger. Retry long enough for gx_fpd to come up instead of leaving
+    // the HIDL service registered with a null mDevice.
+    const int kOpenRetryTimeoutMs = 8000;
+    const useconds_t kOpenRetryDelayUs = 200000;
+    struct timespec start_time;
+    clock_gettime(CLOCK_MONOTONIC, &start_time);
     hw_device_t *device = nullptr;
+    int attempt = 0;
 
-    if (0 != (err = module->common.methods->open(hw_mdl, nullptr, &device))) {
-        ALOGE("Can't open fingerprint methods, error: %d", err);
-        return nullptr;
+    while (true) {
+        ++attempt;
+        device = nullptr;
+        err = module->common.methods->open(hw_mdl, nullptr, &device);
+        if (err == 0 && device != nullptr) {
+            break;
+        }
+
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed_ms = (now.tv_sec - start_time.tv_sec) * 1000L +
+                          (now.tv_nsec - start_time.tv_nsec) / 1000000L;
+        if (elapsed_ms >= kOpenRetryTimeoutMs) {
+            ALOGE("Can't open fingerprint methods after %ld ms (attempt %d), error: %d",
+                    elapsed_ms, attempt, err);
+            return nullptr;
+        }
+        if (attempt == 1 || attempt % 5 == 0) {
+            ALOGW("Can't open fingerprint methods (attempt %d, %ld ms), error: %d; retrying",
+                    attempt, elapsed_ms, err);
+        }
+        usleep(kOpenRetryDelayUs);
     }
 
     if (kVersion != device->version) {
@@ -291,6 +325,7 @@ fingerprint_device_t* BiometricsFingerprint::openHal() {
     if (0 != (err =
             fp_device->set_notify(fp_device, BiometricsFingerprint::notify))) {
         ALOGE("Can't register fingerprint module callback, error: %d", err);
+        fp_device->common.close(reinterpret_cast<hw_device_t*>(fp_device));
         return nullptr;
     }
 
